@@ -1,0 +1,107 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT_INTERNAL://0.0.0.0:9092,PLAINTEXT_EXTERNAL://0.0.0.0:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_INTERNAL://kafka:9092,PLAINTEXT_EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT_INTERNAL:PLAINTEXT,PLAINTEXT_EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      - kafka
+    command: >
+      bash -c "sleep 20 &&
+               kafka-topics.sh --create --if-not-exists
+               --bootstrap-server kafka:9092
+               --replication-factor 1 --partitions 1
+               --topic pvz.events-log &&
+               tail -f /dev/null"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports:
+      - "8083:8080"
+
+  adminer:
+    image: adminer:4
+    restart: unless-stopped
+    depends_on:
+      - db
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "8084:8080"
+
+  app:
+    build: .
+    image: pvz:latest
+    depends_on:
+      - db
+      - kafka
+    environment:
+      DB_DSN: ${DB_DSN}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+      - "8082:8082"
+    command: ["/pvz-server"]
+
+  worker:
+    image: pvz:latest
+    depends_on:
+      - db
+      - kafka
+      - kafka-init
+    environment:
+      DB_DSN: ${DB_DSN}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      EVENTS_TOPIC: pvz.events-log
+    command: ["/outbox-worker"]
+
+  notifier:
+    image: pvz:latest
+    depends_on:
+      - kafka
+      - kafka-init
+    environment:
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      EVENTS_TOPIC: pvz.events-log
+      GROUP_ID: pvz-notifier
+    command: ["/notifier"]
+
+volumes:
+  postgres_data:
